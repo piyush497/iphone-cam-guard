@@ -1,0 +1,7 @@
+﻿flet
+requests
+numpy
+Pillow
+imageio
+imageio-ffmpeg
+av
