@@ -1,0 +1,25 @@
+[project]
+name = "cam-guard"
+version = "0.1.0"
+description = "Camera Posture and Region Guard"
+requires-python = ">=3.11"
+dependencies = [
+    "flet",
+    "av",
+    "imageio",
+    "numpy",
+    "pillow",
+    "requests",
+]
+
+[tool.flet]
+org = "com.adityaworkshop"
+product = "Cam Guard"
+
+[tool.flet.android]
+permission = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+]
