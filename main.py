@@ -1,3 +1,17 @@
+# ================= TELEGRAM CONFIG (EDIT THESE) =================
+#TELEGRAM_BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"
+#TELEGRAM_CHAT_ID = "YOUR_CHAT_ID_HERE"
+#TELEGRAM_BOT_TOKEN = "8978835833:AAHxt8m9tU0XjRdjcprzYlN5P2tnCAL04RI"
+#TELEGRAM_CHAT_ID = "9036934916"
+#RECORD_DURATION_SEC = 10
+# ================================================================
+
+ #   stream_url_input = ft.TextField(
+ #       label="iPhone Camera Stream URL (RTSP / HTTP / Camo Index)",
+ #       value="rtsp://aditya:Aditya12@192.168.29.59:8554/live",
+ #       hint_text="e.g. rtsp://192.168.29.59:8554/live",
+ #  )
+
 import io
 import os
 import time
@@ -11,16 +25,21 @@ import imageio.v3 as iio
 from PIL import Image, ImageDraw
 import flet as ft
 
-# ================= TELEGRAM CONFIG (EDIT THESE) =================
-#TELEGRAM_BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"
-#TELEGRAM_CHAT_ID = "YOUR_CHAT_ID_HERE"
-TELEGRAM_BOT_TOKEN = "8978835833:AAHxt8m9tU0XjRdjcprzYlN5P2tnCAL04RI"
-TELEGRAM_CHAT_ID = "9036934916"
 RECORD_DURATION_SEC = 10
-# ================================================================
+
+
+def make_divisible_by_16(frame: np.ndarray) -> np.ndarray:
+    """Rounds frame dimensions up to the nearest multiple of 16 using PIL to prevent FFMPEG warnings."""
+    h, w = frame.shape[:2]
+    new_w = ((w + 15) // 16) * 16
+    new_h = ((h + 15) // 16) * 16
+    if (w, h) != (new_w, new_h):
+        return np.asarray(Image.fromarray(frame).resize((new_w, new_h), Image.Resampling.BILINEAR))
+    return frame
+
 
 def iter_video_frames(source: str):
-    """Yields RGB numpy frames from RTSP (auto TCP/UDP), HTTP MJPEG, or local webcams."""
+    """Yields RGB numpy frames from RTSP (TCP first, UDP fallback), HTTP MJPEG, or local webcams."""
     source = source.strip()
 
     if source.lower().startswith("rtsp://"):
@@ -36,10 +55,10 @@ def iter_video_frames(source: str):
             yield frame
         return
 
-    # 2. RTSP Stream: Try UDP first (standard for iPhone apps), fallback to TCP
+    # 2. RTSP Stream: Try TCP first (more reliable on Wi-Fi), fallback to UDP
     if source.startswith("rtsp://"):
         container = None
-        for transport in ("udp", "tcp"):
+        for transport in ("tcp", "udp"):
             try:
                 container = av.open(
                     source,
@@ -54,9 +73,9 @@ def iter_video_frames(source: str):
             except Exception:
                 container = None
         if container is None:
-            raise ConnectionError(f"Could not negotiate RTSP stream (UDP/TCP) at {source}")
+            raise ConnectionError(f"Could not negotiate RTSP stream (TCP/UDP) at {source}")
     else:
-        # 3. HTTP MJPEG Stream
+        # 3. HTTP MJPEG Stream (DroidCam / IP Webcam)
         container = av.open(source, timeout=15.0)
 
     try:
@@ -66,9 +85,8 @@ def iter_video_frames(source: str):
         container.close()
 
 
-
 def main(page: ft.Page):
-    page.title = "iPhone Cam Posture & Region Guard"
+    page.title = "Cam Guard - Runtime Setup"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 16
     page.scroll = ft.ScrollMode.AUTO
@@ -77,26 +95,60 @@ def main(page: ft.Page):
     is_recording = False
     reference_arrays = []
 
-    # Pre-filled with your exact iPhone RTSP URL
+    # Load previously saved values from device storage if available, otherwise blank
+    saved_url = page.client_storage.get("stream_url") or ""
+    saved_token = page.client_storage.get("bot_token") or ""
+    saved_chat_id = page.client_storage.get("chat_id") or ""
+
+    # Step 1: Runtime Configuration Inputs (User fills these on screen)
     stream_url_input = ft.TextField(
-        label="iPhone Camera Stream URL (RTSP / HTTP / Camo Index)",
-        value="rtsp://aditya:Aditya12@192.168.29.234:8554/live",
-        hint_text="e.g. rtsp://192.168.29.234:8554/live"
+        label="Video Stream URL *",
+        value=saved_url,
+        hint_text="e.g. http://192.168.1 or rtsp://...",
+        prefix_icon=ft.Icons.VIDEOCAM,
+    )
+
+    bot_token_input = ft.TextField(
+        label="Telegram Bot Token *",
+        value=saved_token,
+        hint_text="Paste token from @BotFather",
+        password=True,
+        can_reveal_password=True,
+        prefix_icon=ft.Icons.KEY,
+    )
+
+    chat_id_input = ft.TextField(
+        label="Telegram Chat ID *",
+        value=saved_chat_id,
+        hint_text="e.g. 9036934916",
+        prefix_icon=ft.Icons.SEND,
     )
 
     # ROI Sliders (Percentage of frame: 0 to 100)
     roi_left = ft.Slider(min=0, max=90, value=20, divisions=18, label="Left: {value}%")
     roi_right = ft.Slider(min=10, max=100, value=80, divisions=18, label="Right: {value}%")
-    roi_top = ft.Slider(min=0, max=90, value=10, divisions=18, label="Top (Sit Zone): {value}%")
+    roi_top = ft.Slider(min=0, max=90, value=10, divisions=18, label="Top (Detection Zone): {value}%")
     roi_bottom = ft.Slider(min=10, max=100, value=60, divisions=18, label="Bottom: {value}%")
 
     sensitivity_slider = ft.Slider(
-        min=10, max=60, value=25, divisions=10,
-        label="Change Threshold: {value}%"
+        min=10,
+        max=60,
+        value=25,
+        divisions=10,
+        label="Change Threshold: {value}%",
     )
 
-    status_text = ft.Text("Status: Setup Required", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER)
-    ref_count_text = ft.Text("Reference 'Sleeping/Normal' Images Loaded: 0", size=14, color=ft.Colors.CYAN)
+    status_text = ft.Text(
+        "Status: Fill details & upload reference image(s)",
+        size=15,
+        weight=ft.FontWeight.BOLD,
+        color=ft.Colors.AMBER,
+    )
+    ref_count_text = ft.Text(
+        "Reference Images Uploaded: 0 (Required before start)",
+        size=14,
+        color=ft.Colors.CYAN,
+    )
     preview_image = ft.Image(width=320, height=200, fit=ft.ImageFit.CONTAIN, visible=False)
     log_column = ft.Column(spacing=4)
 
@@ -106,6 +158,13 @@ def main(page: ft.Page):
         if len(log_column.controls) > 12:
             log_column.controls.pop()
         page.update()
+
+    def save_runtime_config(e=None):
+        page.client_storage.set("stream_url", stream_url_input.value.strip())
+        page.client_storage.set("bot_token", bot_token_input.value.strip())
+        page.client_storage.set("chat_id", chat_id_input.value.strip())
+        if e is not None:
+            add_log("Settings saved on device.")
 
     def extract_roi_gray(pil_img: Image.Image) -> np.ndarray:
         w, h = pil_img.size
@@ -141,49 +200,70 @@ def main(page: ft.Page):
     def on_files_picked(e: ft.FilePickerResultEvent):
         if not e.files:
             return
+        added = 0
         for f in e.files:
             try:
                 img = Image.open(f.path)
                 roi_arr = extract_roi_gray(img)
                 reference_arrays.append(roi_arr)
                 draw_roi_preview(img)
+                added += 1
             except Exception as ex:
                 add_log(f"Error loading {f.name}: {ex}")
-        ref_count_text.value = f"Reference 'Sleeping/Normal' Images Loaded: {len(reference_arrays)}"
-        add_log(f"Added {len(e.files)} reference image(s).")
+        ref_count_text.value = f"Reference Images Uploaded: {len(reference_arrays)}"
+        ref_count_text.color = ft.Colors.GREEN if reference_arrays else ft.Colors.CYAN
+        add_log(f"Uploaded {added} reference image(s) successfully.")
 
     file_picker = ft.FilePicker(on_result=on_files_picked)
     page.overlay.append(file_picker)
 
     def capture_live_baseline(e):
         url = stream_url_input.value.strip()
+        if not url:
+            stream_url_input.error_text = "Enter Video Stream URL first"
+            page.update()
+            add_log("Please enter a Video Stream URL before capturing!")
+            return
+        stream_url_input.error_text = None
+        save_runtime_config()
         add_log(f"Connecting to {url}...")
         try:
             frame = next(iter_video_frames(url))
             img = Image.fromarray(frame)
             reference_arrays.append(extract_roi_gray(img))
             draw_roi_preview(img)
-            ref_count_text.value = f"Reference 'Sleeping/Normal' Images Loaded: {len(reference_arrays)}"
-            add_log("Live baseline captured! Red box shows monitored Sitting Zone.")
+            ref_count_text.value = f"Reference Images Uploaded: {len(reference_arrays)}"
+            ref_count_text.color = ft.Colors.GREEN
+            add_log("Captured live reference frame! Red box shows monitored zone.")
         except Exception as ex:
-            add_log(f"Failed to grab iPhone frame: {ex}")
+            add_log(f"Failed to grab camera frame: {ex}")
+
+    def clear_baselines(e):
+        reference_arrays.clear()
+        preview_image.visible = False
+        ref_count_text.value = "Reference Images Uploaded: 0 (Required before start)"
+        ref_count_text.color = ft.Colors.CYAN
+        add_log("Cleared all reference images.")
 
     def send_telegram_alert(video_path: str):
+        token = bot_token_input.value.strip()
+        chat_id = chat_id_input.value.strip()
         try:
-            api_url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendVideo"
-            api_url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendVideo"
-
+            api_url = f"https://telegram.org{token}/sendVideo"
             with open(video_path, "rb") as vid:
-                requests.post(
+                resp = requests.post(
                     api_url,
                     data={
-                        "chat_id": TELEGRAM_CHAT_ID,
-                        "caption": "🚨 Alert: Target person is sitting up / not in sleeping position!"
+                        "chat_id": chat_id,
+                        "caption": "🚨 Alert: Face / posture change detected in monitored zone!",
                     },
                     files={"video": vid},
-                    timeout=30
+                    timeout=30,
                 )
-            add_log("Telegram notification + 10s video sent!")
+            if resp.ok:
+                add_log("Telegram notification + 10s video sent!")
+            else:
+                add_log(f"Telegram API error: {resp.text}")
         except Exception as ex:
             add_log(f"Telegram send error: {ex}")
 
@@ -192,7 +272,7 @@ def main(page: ft.Page):
         if is_recording:
             return
         is_recording = True
-        add_log("SITTING / POSTURE CHANGE DETECTED! Recording 10s clip...")
+        add_log("CHANGE DETECTED! Recording 10s alert clip...")
 
         temp_mp4 = os.path.join(tempfile.gettempdir(), "posture_alert.mp4")
         frames = []
@@ -200,7 +280,8 @@ def main(page: ft.Page):
 
         try:
             for frame in iter_video_frames(url):
-                frames.append(frame)
+                clean_frame = make_divisible_by_16(frame)
+                frames.append(clean_frame)
                 if time.time() - start_t >= RECORD_DURATION_SEC:
                     break
             if frames:
@@ -214,6 +295,7 @@ def main(page: ft.Page):
     def monitor_loop():
         url = stream_url_input.value.strip()
         upright_streak = 0
+        last_preview_t = 0
 
         while is_monitoring:
             try:
@@ -221,88 +303,152 @@ def main(page: ft.Page):
                     if not is_monitoring:
                         break
                     if is_recording:
+                        time.sleep(0.2)
                         continue
 
-                    pil_frame = Image.fromarray(frame)
-                    curr_roi = extract_roi_gray(pil_frame)
+                    pil_img = Image.fromarray(frame)
+                    current_roi = extract_roi_gray(pil_img)
 
-                    diffs = []
-                    for ref in reference_arrays:
-                        pixel_diff = np.abs(curr_roi - ref)
-                        pct_changed = (np.sum(pixel_diff > 35) / curr_roi.size) * 100.0
-                        diffs.append(pct_changed)
+                    diffs = [
+                        (np.mean(np.abs(current_roi - ref)) / 255.0) * 100.0
+                        for ref in reference_arrays
+                    ]
+                    min_diff = min(diffs) if diffs else 0.0
 
-                    min_diff_pct = min(diffs) if diffs else 0
-
-                    if min_diff_pct > sensitivity_slider.value:
+                    if min_diff > sensitivity_slider.value:
                         upright_streak += 1
-                        if upright_streak >= 3:
-                            upright_streak = 0
-                            record_and_notify(url)
-                            break
                     else:
                         upright_streak = 0
 
-                    time.sleep(0.5)
+                    if upright_streak >= 3:
+                        upright_streak = 0
+                        threading.Thread(
+                            target=record_and_notify, args=(url,), daemon=True
+                        ).start()
+
+                    if time.time() - last_preview_t >= 1.0:
+                        draw_roi_preview(pil_img)
+                        last_preview_t = time.time()
+
             except Exception as ex:
-                add_log(f"Reconnecting to iPhone camera... ({ex})")
-                time.sleep(3)
+                if is_monitoring:
+                    add_log(f"Stream interrupted ({ex}). Reconnecting in 3s...")
+                    time.sleep(3)
 
-    def start_guard(e):
-        nonlocal is_monitoring
+    def validate_inputs() -> bool:
+        valid = True
+        if not stream_url_input.value.strip():
+            stream_url_input.error_text = "Video Stream URL is required"
+            valid = False
+        else:
+            stream_url_input.error_text = None
+
+        if not bot_token_input.value.strip():
+            bot_token_input.error_text = "Telegram Bot Token is required"
+            valid = False
+        else:
+            bot_token_input.error_text = None
+
+        if not chat_id_input.value.strip():
+            chat_id_input.error_text = "Telegram Chat ID is required"
+            valid = False
+        else:
+            chat_id_input.error_text = None
+
         if not reference_arrays:
-            add_log("⚠️ Please upload at least 1 'Sleeping/Normal' reference photo or capture a live baseline first!")
-            return
-        if is_monitoring:
-            return
-        is_monitoring = True
-        status_text.value = "Status: MONITORING ACTIVE (Keep screen open)"
-        status_text.color = ft.Colors.GREEN_400
-        add_log("Started monitoring iPhone camera stream...")
-        page.update()
-        threading.Thread(target=monitor_loop, daemon=True).start()
+            add_log("Upload at least 1 reference image before starting monitoring!")
+            valid = False
 
-    def stop_guard(e):
-        nonlocal is_monitoring
-        is_monitoring = False
-        status_text.value = "Status: Stopped"
-        status_text.color = ft.Colors.RED_400
-        add_log("Monitoring stopped.")
         page.update()
+        return valid
+
+    def set_inputs_locked(locked: bool):
+        stream_url_input.disabled = locked
+        bot_token_input.disabled = locked
+        chat_id_input.disabled = locked
+        upload_btn.disabled = locked
+        capture_btn.disabled = locked
+        clear_btn.disabled = locked
+
+    def toggle_monitoring(e):
+        nonlocal is_monitoring
+        if not is_monitoring:
+            if not validate_inputs():
+                return
+
+            save_runtime_config()
+            is_monitoring = True
+            set_inputs_locked(True)
+            toggle_btn.text = "Stop Monitoring"
+            toggle_btn.icon = ft.Icons.STOP
+            status_text.value = "Status: Monitoring Active"
+            status_text.color = ft.Colors.GREEN
+            page.update()
+            threading.Thread(target=monitor_loop, daemon=True).start()
+        else:
+            is_monitoring = False
+            set_inputs_locked(False)
+            toggle_btn.text = "Start Monitoring"
+            toggle_btn.icon = ft.Icons.PLAY_ARROW
+            status_text.value = "Status: Stopped"
+            status_text.color = ft.Colors.AMBER
+            page.update()
+
+    upload_btn = ft.ElevatedButton(
+        "Upload Reference Images",
+        icon=ft.Icons.UPLOAD_FILE,
+        on_click=lambda _: file_picker.pick_files(
+            allow_multiple=True,
+            file_type=ft.FilePickerFileType.IMAGE,
+        ),
+    )
+
+    capture_btn = ft.OutlinedButton(
+        "Capture from Stream",
+        icon=ft.Icons.CAMERA_ALT,
+        on_click=capture_live_baseline,
+    )
+
+    clear_btn = ft.TextButton(
+        "Clear",
+        icon=ft.Icons.DELETE_OUTLINE,
+        on_click=clear_baselines,
+    )
+
+    toggle_btn = ft.ElevatedButton(
+        "Start Monitoring",
+        icon=ft.Icons.PLAY_ARROW,
+        on_click=toggle_monitoring,
+    )
 
     page.add(
-        ft.Text("iPhone Camera Posture Guard", size=22, weight=ft.FontWeight.BOLD),
-        status_text,
+        ft.Text("Cam Guard - Setup & Monitor", size=22, weight=ft.FontWeight.BOLD),
+        ft.Text("Step 1: Enter Stream & Telegram Details", size=16, weight=ft.FontWeight.BOLD),
         stream_url_input,
+        bot_token_input,
+        chat_id_input,
+        ft.ElevatedButton(
+            "Save Details",
+            icon=ft.Icons.SAVE,
+            on_click=save_runtime_config,
+        ),
         ft.Divider(),
-        ft.Text("1. Define Sitting / Upright Target Region (ROI):", weight=ft.FontWeight.W_600),
-        ft.Text("Top %", size=12), roi_top,
-        ft.Text("Bottom %", size=12), roi_bottom,
-        ft.Text("Left %", size=12), roi_left,
-        ft.Text("Right %", size=12), roi_right,
-        ft.Text("Posture Change Sensitivity (%)", size=12), sensitivity_slider,
+        ft.Text("Step 2: Upload Reference Image(s)", size=16, weight=ft.FontWeight.BOLD),
+        ft.Row([upload_btn, capture_btn, clear_btn], wrap=True),
+        ref_count_text,
         preview_image,
         ft.Divider(),
-        ft.Text("2. Add 'Sleeping / Normal' Reference Images:", weight=ft.FontWeight.W_600),
-        ref_count_text,
-        ft.Row([
-            ft.ElevatedButton("Upload Reference Photos",
-icon=ft.Icons.UPLOAD_FILE,
-on_click=lambda _: file_picker.pick_files(allow_multiple=True, file_type=ft.FilePickerFileType.IMAGE)
-),
-ft.ElevatedButton(
-"Grab Live Baseline",
-icon=ft.Icons.CAMERA_ALT,
-on_click=capture_live_baseline
-),
-], wrap=True),
-ft.Divider(),
-ft.Row([
-ft.ElevatedButton("Start Guard", icon=ft.Icons.PLAY_ARROW, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE, on_click=start_guard),
-ft.ElevatedButton("Stop", icon=ft.Icons.STOP, bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE, on_click=stop_guard),
-]),
-ft.Divider(),
-ft.Text("Activity Logs:", weight=ft.FontWeight.W_600),
-log_column
-)
+        ft.Text("Step 3: Detection Zone (ROI) & Sensitivity", size=16, weight=ft.FontWeight.BOLD),
+        roi_left,
+        roi_right,
+        roi_top,
+        roi_bottom,
+        sensitivity_slider,
+        ft.Divider(),
+        ft.Row([toggle_btn, status_text], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
+        ft.Text("Activity Log", weight=ft.FontWeight.BOLD),
+        log_column,
+    )
+
+
 ft.app(target=main)
