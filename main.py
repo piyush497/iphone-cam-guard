@@ -450,5 +450,4 @@ def main(page: ft.Page):
         log_column,
     )
 
-
-ft.app(target=main)
+ft.run(main)
