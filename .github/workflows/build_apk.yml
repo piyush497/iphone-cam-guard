@@ -1,0 +1,20 @@
+name: Build Android APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        uses: flet-dev/flet-build-action@v1
+        with:
+          target: apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cam-guard-apk
+          path: ${{ steps.build.outputs.archive-path }}
+          archive: false
